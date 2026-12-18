@@ -124,6 +124,8 @@ const TEXT_DICTS = {
   zh: {
     open: "打开",
     openFolder: "打开",
+    openInSidebarTooltip: "点击在侧边栏打开",
+    openDirExternalFallbackToast: "侧边栏仅支持浏览当前工作区内的文件夹，已改用资源管理器打开",
     openTooltip: "用系统默认程序打开",
     openWithAppTooltip: (app) => `使用 ${app} 打开`,
     openFolderTooltip: "在资源管理器中打开文件夹",
@@ -139,6 +141,8 @@ const TEXT_DICTS = {
   en: {
     open: "Open",
     openFolder: "Open",
+    openInSidebarTooltip: "Open in side panel",
+    openDirExternalFallbackToast: "Side panel only browses folders in the workspace; opened in system file manager.",
     openTooltip: "Open with default app",
     openWithAppTooltip: (app) => `Open with ${app}`,
     openFolderTooltip: "Open folder",
@@ -268,6 +272,7 @@ html[data-base="light"] {
   box-shadow: var(--pfac-card-shadow);
   transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
   box-sizing: border-box;
+  cursor: pointer;
 }
 
 .pfac-card:hover {
@@ -1093,6 +1098,129 @@ function buildFallbackDescription(item) {
   return parts.join(" · ");
 }
 
+const FILE_MANAGER_VIEW = { pluginId: "pi.file-manager", viewId: "manager" };
+const BROWSER_VIEW = { pluginId: "pi.browser", viewId: "browser" };
+
+function isWorkPanelStore(candidate) {
+  if (!candidate || (typeof candidate !== "object" && typeof candidate !== "function")) return false;
+  if (typeof candidate.getState !== "function") return false;
+  try {
+    const state = candidate.getState();
+    return Boolean(
+      state &&
+        typeof state === "object" &&
+        typeof state.openWorkPanelTab === "function" &&
+        typeof state.openFileInWorkPanel === "function",
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getReactFiberFromDom(domNode) {
+  if (!domNode || typeof domNode !== "object") return null;
+  for (const key of Object.keys(domNode)) {
+    if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
+      return domNode[key];
+    }
+  }
+  return null;
+}
+
+function findStoreInFiberHooks(fiber) {
+  let hook = fiber?.memoizedState;
+  let guard = 0;
+  while (hook && guard < 300) {
+    guard += 1;
+    const ms = hook.memoizedState;
+    if (Array.isArray(ms) && ms.length >= 2 && Array.isArray(ms[1])) {
+      for (const dep of ms[1]) {
+        if (isWorkPanelStore(dep)) return dep;
+      }
+    } else if (isWorkPanelStore(ms)) {
+      return ms;
+    }
+    if (ms && typeof ms === "object" && "current" in ms && isWorkPanelStore(ms.current)) {
+      return ms.current;
+    }
+    hook = hook.next;
+  }
+  return null;
+}
+
+function normalizeComparePath(p) {
+  return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function matchWorkspaceRoot(absPath, workspace) {
+  if (!absPath || !workspace) return { inWorkspace: false, isRoot: false, primaryRelativePath: null };
+  const targetPosix = String(absPath).replace(/\\/g, "/").replace(/\/+$/, "");
+  const targetNorm = targetPosix.toLowerCase();
+  if (!targetNorm) return { inWorkspace: false, isRoot: false, primaryRelativePath: null };
+
+  const primaryRoot = typeof workspace.path === "string" ? workspace.path : "";
+  if (primaryRoot) {
+    const primaryPosix = String(primaryRoot).replace(/\\/g, "/").replace(/\/+$/, "");
+    const primaryNorm = primaryPosix.toLowerCase();
+    if (primaryNorm) {
+      if (targetNorm === primaryNorm) {
+        return { inWorkspace: true, isRoot: true, primaryRelativePath: "" };
+      }
+      if (targetNorm.startsWith(primaryNorm + "/")) {
+        return {
+          inWorkspace: true,
+          isRoot: false,
+          primaryRelativePath: targetPosix.slice(primaryPosix.length + 1),
+        };
+      }
+    }
+  }
+
+  if (Array.isArray(workspace.roots)) {
+    for (const r of workspace.roots) {
+      const rp = typeof r === "string" ? r : r?.path;
+      if (!rp) continue;
+      const rootNorm = normalizeComparePath(rp);
+      if (!rootNorm) continue;
+      if (targetNorm === rootNorm) return { inWorkspace: true, isRoot: true, primaryRelativePath: null };
+      if (targetNorm.startsWith(rootNorm + "/")) return { inWorkspace: true, isRoot: false, primaryRelativePath: null };
+    }
+  }
+  return { inWorkspace: false, isRoot: false, primaryRelativePath: null };
+}
+
+function isSessionScratchPath(absPath) {
+  return /[\\/]\.pi-desktop[\\/]scratch[\\/]/i.test(String(absPath || ""));
+}
+
+function hasWorkPanelPluginView(pluginViews, ref) {
+  return (
+    Array.isArray(pluginViews) &&
+    pluginViews.some(
+      (v) => v && v.placement !== "sidebar" && v.pluginId === ref.pluginId && v.viewId === ref.viewId,
+    )
+  );
+}
+
+function tryClickMatchingRowLink(cardEl, target) {
+  const rowEl = cardEl?.closest?.(".message-row.assistant");
+  if (!rowEl || !target?.absolutePath) return false;
+  const targetKey = dedupeKey(target.absolutePath);
+  const targetRelKey = target.relativePath ? dedupeKey(target.relativePath) : "";
+  const anchors = rowEl.querySelectorAll(".prose-chat a[href], .message-bubble a[href]");
+  for (const a of anchors) {
+    if (a.closest(`[${PLUGIN_ATTR}]`)) continue;
+    const href = (a.getAttribute("href") || "").trim();
+    if (!isLocalLinkHref(href)) continue;
+    const key = dedupeKey(href);
+    if (key && (key === targetKey || (targetRelKey && key === targetRelKey))) {
+      a.click();
+      return true;
+    }
+  }
+  return false;
+}
+
 let disposeAll = null;
 
 export function onLoad(pi) {
@@ -1104,10 +1232,156 @@ export function onLoad(pi) {
   let activeMenuCloser = null;
   let linkObserver = null;
   let decorateTimer = null;
+  let cachedHostStore = null;
   let unloaded = false;
 
   const callPlugin = (method, args = {}) => pi.dispatch("plugin.call", { method, args });
 
+  function findHostStore(startEl) {
+    if (isWorkPanelStore(cachedHostStore)) return cachedHostStore;
+    const visited = new Set();
+
+    if (startEl) {
+      let fiber = getReactFiberFromDom(startEl);
+      let steps = 0;
+      while (fiber && steps < 200) {
+        steps += 1;
+        if (visited.has(fiber)) break;
+        visited.add(fiber);
+        const found = findStoreInFiberHooks(fiber);
+        if (found) {
+          cachedHostStore = found;
+          return found;
+        }
+        fiber = fiber.return;
+      }
+    }
+
+    const rootEl = document.getElementById("root") || document.body?.firstElementChild;
+    if (rootEl) {
+      let rootFiber = getReactFiberFromDom(rootEl);
+      if (!rootFiber && rootEl.firstElementChild) {
+        rootFiber = getReactFiberFromDom(rootEl.firstElementChild);
+      }
+      if (rootFiber) {
+        const queue = [rootFiber];
+        let inspected = 0;
+        while (queue.length > 0 && inspected < 400) {
+          const node = queue.shift();
+          if (!node || visited.has(node)) continue;
+          visited.add(node);
+          inspected += 1;
+          const found = findStoreInFiberHooks(node);
+          if (found) {
+            cachedHostStore = found;
+            return found;
+          }
+          if (node.child) queue.push(node.child);
+          if (node.sibling) queue.push(node.sibling);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function openInSidePanel(target, cardEl) {
+    if (!target?.absolutePath) return { ok: false, error: "empty path" };
+
+    const store = findHostStore(cardEl);
+    if (!store) {
+      if (tryClickMatchingRowLink(cardEl, target)) {
+        return { ok: true, method: "dom.linkClick" };
+      }
+      await callPlugin("openDefault", { path: target.absolutePath }).catch(() => {});
+      return { ok: true, method: "fallback.openDefault" };
+    }
+
+    let state = store.getState();
+    if (!state || !state.activeSessionId || state.workspace?.remote) {
+      await callPlugin("openDefault", { path: target.absolutePath }).catch(() => {});
+      return { ok: true, method: "fallback.remoteOrNoSession" };
+    }
+
+    const wsMatch = matchWorkspaceRoot(target.absolutePath, state.workspace);
+    const inAnyWorkspace = wsMatch.inWorkspace;
+    const liveLocation = wsMatch.primaryRelativePath || target.absolutePath;
+    const inScratch = isSessionScratchPath(target.absolutePath);
+    const isHtml = !target.isDirectory && /\.html?$/i.test(target.ext || target.absolutePath || "");
+    // 1. HTML files inside workspace or session scratch -> live preview in built-in sidebar browser
+    if (isHtml && (inAnyWorkspace || inScratch)) {
+      if (!hasWorkPanelPluginView(state.pluginViews, BROWSER_VIEW) && typeof state.refreshPluginViews === "function") {
+        try {
+          await state.refreshPluginViews();
+          state = store.getState();
+        } catch {
+          // ignore
+        }
+      }
+      if (hasWorkPanelPluginView(state.pluginViews, BROWSER_VIEW) && typeof state.openUrlInWorkPanel === "function") {
+        state.openUrlInWorkPanel(target.absolutePath);
+        return { ok: true, method: "sidebar.browser" };
+      }
+    }
+
+    let hasFileManager = hasWorkPanelPluginView(state.pluginViews, FILE_MANAGER_VIEW);
+    if (!hasFileManager && typeof state.refreshPluginViews === "function") {
+      try {
+        await state.refreshPluginViews();
+        state = store.getState();
+        hasFileManager = hasWorkPanelPluginView(state.pluginViews, FILE_MANAGER_VIEW);
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Directories
+    if (target.isDirectory) {
+      if (inAnyWorkspace && hasFileManager && typeof state.openWorkPanelTab === "function") {
+        const tab = {
+          id: "plugin:pi.file-manager/manager",
+          kind: "plugin",
+          resource: "pi.file-manager/manager",
+        };
+        if (!wsMatch.isRoot) {
+          tab.location = liveLocation;
+        }
+        state.openWorkPanelTab(tab);
+        return { ok: true, method: "sidebar.fileManagerDir" };
+      }
+      // Side panel cannot browse directories outside the active workspace; open in system file manager with notice
+      const strings = getStrings();
+      try {
+        if (typeof state.showToast === "function") {
+          state.showToast(strings.openDirExternalFallbackToast, { variant: "info" });
+        }
+      } catch {
+        // ignore
+      }
+      await callPlugin("openDefault", { path: target.absolutePath }).catch(() => {});
+      return { ok: true, method: "fallback.externalDir" };
+    }
+
+    // 3. Regular files (workspace & external/scratch files via File Manager rich preview)
+    if (hasFileManager && typeof state.openWorkPanelTab === "function") {
+      state.openWorkPanelTab({
+        id: "plugin:pi.file-manager/manager",
+        kind: "plugin",
+        resource: "pi.file-manager/manager",
+        location: liveLocation,
+      });
+      return { ok: true, method: inAnyWorkspace ? "sidebar.fileManager" : "sidebar.fileManagerExternal" };
+    }
+
+    // 4. Built-in WorkPanel file viewer fallback (when File Manager plugin is disabled)
+    if (typeof state.openFileInWorkPanel === "function") {
+      state.openFileInWorkPanel(liveLocation);
+      return { ok: true, method: "sidebar.fileViewer" };
+    }
+
+    await callPlugin("openDefault", { path: target.absolutePath }).catch(() => {});
+    return { ok: true, method: "fallback.openDefault" };
+  }
   function getCachedMeta(rawPath) {
     const entry = pathMetaCache.get(rawPath);
     if (!entry) return null;
@@ -1404,6 +1678,7 @@ export function onLoad(pi) {
     const [menuRect, setMenuRect] = useState(null);
     const [copied, setCopied] = useState(false);
     const copiedTimerRef = useRef(null);
+    const cardMainRef = useRef(null);
     const splitRef = useRef(null);
 
     const closeMenu = useCallback(() => {
@@ -1416,7 +1691,11 @@ export function onLoad(pi) {
       };
     }, []);
 
-    const handleAction = useCallback(async (action, target) => {
+    const handleAction = useCallback(async (action, target, sourceEl = null) => {
+      if (action === "sidebar") {
+        await openInSidePanel(target, sourceEl || cardMainRef.current).catch(() => {});
+        return;
+      }
       if (action === "open") {
         await callPlugin("openDefault", { path: target.absolutePath }).catch(() => {});
         return;
@@ -1473,6 +1752,7 @@ export function onLoad(pi) {
       [menuRect, closeMenu],
     );
 
+    const cardTooltip = `${item.absolutePath}\n${strings.openInSidebarTooltip}`;
     const primaryTooltip = item.isDirectory
       ? strings.openFolderTooltip
       : item.defaultApp
@@ -1481,14 +1761,25 @@ export function onLoad(pi) {
 
     return h(
       "div",
-      { className: "pfac-card", [PLUGIN_ATTR]: "card" },
+      {
+        className: "pfac-card",
+        [PLUGIN_ATTR]: "card",
+        onClick: (e) => {
+          if (e.target?.closest?.(".pfac-split, .pfac-card-main")) return;
+          handleAction("sidebar", item, cardMainRef.current || e.currentTarget);
+        },
+      },
       h(
         "button",
         {
+          ref: cardMainRef,
           type: "button",
           className: "pfac-card-main",
-          title: `${item.absolutePath}\n${primaryTooltip}`,
-          onClick: () => handleAction("open", item),
+          title: cardTooltip,
+          onClick: (e) => {
+            e.stopPropagation();
+            handleAction("sidebar", item, e.currentTarget);
+          },
         },
         h(
           "span",
@@ -1585,6 +1876,8 @@ export function onLoad(pi) {
             id: absKey,
             rawPath: cand.rawPath,
             absolutePath: meta.absolutePath,
+            inWorkspace: Boolean(meta.inWorkspace),
+            relativePath: meta.relativePath || null,
             name: meta.name || extractBaseName(meta.absolutePath),
             ext: meta.ext || "",
             isDirectory: Boolean(meta.isDirectory),
@@ -1680,6 +1973,7 @@ export function onLoad(pi) {
         // ignore
       }
     }
+    cachedHostStore = null;
     pendingWaiters.clear();
     pathMetaCache.clear();
     dirAbsPaths.clear();

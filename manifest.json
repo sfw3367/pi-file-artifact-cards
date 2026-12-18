@@ -2,19 +2,19 @@
   "schemaVersion": 1,
   "id": "local.file-artifact-cards",
   "name": "文件产物卡片",
-  "version": "1.0.0",
-  "description": "在助手回复下方以双列网格展示本轮生成或引用的本地文件产物卡片，提供一键默认程序打开、定位所在文件夹、复制完整路径、系统打开方式菜单，并为正文中的本地文件链接自动添加类型小图标。",
+  "version": "1.1.0",
+  "description": "在助手回复下方以双列网格展示本轮生成或引用的本地文件产物卡片：点击卡片在右侧边栏打开预览，点击右侧「打开」按钮用系统默认程序打开，支持定位所在文件夹、复制完整路径、系统打开方式及正文前置小图标。",
   "author": "local",
   "license": "MIT",
   "i18n": {
     "en": {
       "name": "File Artifact Cards",
-      "description": "Displays a two-column grid of local file artifact cards below assistant replies with file-type icons, split open/menu actions, and inline file-link icons.",
+      "description": "Displays a two-column grid of local file artifact cards below assistant replies: click a card to open in the side panel, or click the Open button to launch with the system default app, plus folder reveal, copy path, open-with menu, and inline file-link icons.",
       "safetyNotes": "Reads local file metadata (existence, directory check, file size, Windows default-app association) for paths referenced in assistant messages, and opens/reveals files only when you explicitly click an action button."
     },
     "zh-CN": {
       "name": "文件产物卡片",
-      "description": "在助手回复下方以双列网格展示本轮生成或引用的本地文件产物卡片，支持一键默认程序打开、定位所在文件夹、复制完整路径、系统打开方式，并为正文中的本地文件链接添加前置小图标。",
+      "description": "在助手回复下方以双列网格展示本轮生成或引用的本地文件产物卡片：直接点击卡片在侧边栏打开预览，点击「打开」按钮调用系统默认程序打开，并支持定位所在文件夹、复制完整路径、系统打开方式及正文前置小图标。",
       "safetyNotes": "仅对助手回复中引用或改动的本地路径查询基础元数据（存在性、文件/目录类型、大小及系统默认关联应用）；仅在你主动点击按钮或菜单项时才打开文件、定位目录或复制路径。"
     }
   },
